@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="hi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>PDF → DOC (Page-wise OCR)</title>
+  <style>
+    body{font-family:sans-serif;margin:18px}
+    .card{border:1px solid #ccc;border-radius:10px;padding:12px;margin-bottom:12px}
+    button{padding:8px 12px;border-radius:8px;border:0;background:#2563eb;color:white;cursor:pointer}
+    input[type=file]{display:block;margin-bottom:8px}
+    progress{width:100%}
+  </style>
+</head>
+<body>
+  <h2>PDF → DOC (Client-side OCR)</h2>
+  <input id="fileInput" type="file" accept="application/pdf" />
+  <label><input id="modeImagePlusText" type="checkbox" checked /> इमेज + OCR टेक्स्ट रखो</label>
+  <button id="startBtn">Convert & Download .docx</button>
+  <progress id="prog" value="0" max="100"></progress>
+  <div id="status"></div>
+  <div id="log"></div>
+
+  <!-- Libraries -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@4.1.1/dist/tesseract.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/docx@7.3.0/build/index.min.js"></script>
+
+  <script>
+  const fileInput=document.getElementById('fileInput');
+  const startBtn=document.getElementById('startBtn');
+  const status=document.getElementById('status');
+  const prog=document.getElementById('prog');
+  const log=document.getElementById('log');
+  const modeImagePlusText=document.getElementById('modeImagePlusText');
+
+  function appendLog(msg){ log.innerHTML+='<div>'+msg+'</div>'; }
+  function setStatus(t){ status.textContent=t; }
+  function setProgress(v){ prog.value=v; }
+
+  const pdfjsLib=window['pdfjs-dist/build/pdf'];
+  pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+
+  startBtn.onclick=async()=>{
+    const f=fileInput.files[0];
+    if(!f){alert("पहले PDF चुनें");return;}
+    startBtn.disabled=true;
+    const arrayBuffer=await f.arrayBuffer();
+    const pdf=await pdfjsLib.getDocument({data:arrayBuffer}).promise;
+    const pageCount=pdf.numPages;
+    appendLog("Pages: "+pageCount);
+
+    const { Document,Packer,Paragraph,TextRun,PageBreak,ImageRun }=window.docx;
+    const doc=new Document({sections:[]});
+
+    for(let i=1;i<=pageCount;i++){
+      setStatus("Page "+i+" render हो रहा है...");
+      const page=await pdf.getPage(i);
+      const viewport=page.getViewport({scale:2.0});
+      const canvas=document.createElement("canvas");
+      canvas.width=viewport.width;canvas.height=viewport.height;
+      const ctx=canvas.getContext("2d");
+      await page.render({canvasContext:ctx,viewport}).promise;
+
+      const dataUrl=canvas.toDataURL("image/png");
+
+      setStatus("OCR page "+i);
+      const {data:{text}}=await Tesseract.recognize(dataUrl,'eng+hin');
+
+      const children=[];
+      if(modeImagePlusText.checked){
+        const imageBuffer=dataURLtoUint8Array(dataUrl);
+        children.push(new Paragraph({children:[
+          new ImageRun({data:imageBuffer, transformation:{width:500,height:700}})
+        ]}));
+      }
+
+      const lines=text.split(/\n+/).filter(Boolean);
+      for(const line of lines){
+        children.push(new Paragraph({children:[new TextRun(line)]}));
+      }
+      if(i<pageCount) children.push(new Paragraph({children:[new PageBreak()]}));
+      doc.addSection({children});
+      setProgress(Math.round((i/pageCount)*100));
+    }
+
+    setStatus("Finalizing...");
+    const blob=await Packer.toBlob(doc);
+    triggerDownload(blob,f.name.replace(/\.pdf$/i,'')+"-ocr.docx");
+    setStatus("Done ✅");
+    startBtn.disabled=false;
+  }
+
+  function dataURLtoUint8Array(dataURL){
+    const base64=dataURL.split(',')[1];
+    const raw=atob(base64);
+    const u8=new Uint8Array(raw.length);
+    for(let i=0;i<raw.length;i++) u8[i]=raw.charCodeAt(i);
+    return u8;
+  }
+  function triggerDownload(blob,filename){
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement("a");
+    a.href=url;a.download=filename;document.body.appendChild(a);
+    a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1e4);
+  }
+  </script>
+</body>
+</html>
